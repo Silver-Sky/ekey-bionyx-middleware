@@ -1,0 +1,21 @@
+[project]
+name = "ekey-bionyx-middleware"
+version = "0.3.0"
+description = "Receive ekey bionyx webhooks (with optional per-finger action pairing) and forward to any HTTP endpoint"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = [
+    "python-dotenv>=1.0.0",
+    "requests>=2.28.0",
+]
+
+[project.scripts]
+ekey-bionyx-middleware = "ekey_bionyx_middleware:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["ekey_bionyx_middleware"]

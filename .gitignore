@@ -1,0 +1,28 @@
+# Local config
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# uv
+uv.lock
+
+# TLS material
+*.pem
+*.key
+*.crt
+cert.pem
+key.pem
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
