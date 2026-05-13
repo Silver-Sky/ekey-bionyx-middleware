@@ -38,12 +38,13 @@ Defaults: `WEBHOOK_PATH=/hook_ekey/`, `ACTION_PATH=/action/`.
 {
   "userId": "UserID",
   "result": "grant",
-  "fingerIndex": 1, // Right hand 1 Thumb, 2 Index, 3 Middle, 4 Ring, 5 Little | Left (negative)
+  "fingerIndex": 1,
   "deviceId": "3300400955634018",
   "function": "garage",
   "timestamp": "2026-05-12T11:28:39"
 }
 ```
+-> Right hand 1 Thumb, 2 Index, 3 Middle, 4 Ring, 5 Little | Left (negative)
 
 `FORWARD_FORMAT=text` (semicolon-delimited, convenient for systems that parse URL-encoded virtual inputs):
 
