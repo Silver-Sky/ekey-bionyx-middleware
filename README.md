@@ -9,8 +9,8 @@ Optionally pairs each webhook with a separate per-finger HTTP action POST so the
 ```
                 ┌───────────────────────────────┐
 ekey bionyx ──▶ │  ekey-bionyx-middleware       │ ──▶ Your HTTP endpoint
-  webhook       │  (optionally pairs with        │     (POST, JSON or text,
-  + per-finger  │   the per-finger action POST)  │      Basic auth optional)
+  webhook       │  (optionally pairs with       │     (POST, JSON or text,
+  + per-finger  │   the per-finger action POST) │      Basic auth optional)
   HTTP action   └───────────────────────────────┘
 ```
 
@@ -76,6 +76,41 @@ Copy `.env.example` to `.env` and edit. All settings are env vars; they can also
 | `FORWARD_FORMAT` | `json` | `json` or `text` |
 | `FORWARD_TIMEOUT_S` | `5` | Upstream request timeout |
 | `LOG_LEVEL` | `INFO` | Standard Python logging level |
+
+## Loxone integration
+
+The middleware is designed to feed a Loxone Miniserver via an HTTP **Virtual Text Input**. A ready-to-paste PicoC parser for the Loxone *Programmer* block lives under [`loxone/picoc/`](loxone/picoc/):
+
+- [`parse_ekey_json.c`](loxone/picoc/parse_ekey_json.c) — use with `FORWARD_FORMAT=json`
+- [`parse_ekey_text.c`](loxone/picoc/parse_ekey_text.c) — use with `FORWARD_FORMAT=text` (lighter, recommended for PicoC)
+
+Both expose the same outputs:
+
+| Output | Meaning |
+|--------|---------|
+| `Txt1` | `userId` |
+| `Txt2` | `function` name (falls back to `timestamp` if function is empty) |
+| `Txt3` | `deviceId` |
+| `O1`   | `fingerIndex` (1–5 right hand, negative = left) |
+| `O2`   | `1` if last scan was `grant`, else `0` |
+
+### Example wiring
+
+![Loxone config example](loxone/config-example.png)
+
+Left-to-right:
+
+1. **Native Fingerprint blocks** (`Fingerprint Door1`, `Fingerprint Door2`, …) open the door directly — this is the real, safety-critical path and does **not** depend on the middleware.
+2. Their outputs are ORed (`eKey OR`) and fed through a short impulse trigger so downstream logic (e.g. *trigger light*) is pulsed, not held.
+3. A **Virtual Text Input `api_ekey`** receives the POST from the middleware and drives `T1` of the *Get User from eKey String* Programmer block (the PicoC parser).
+4. The parser's `Txt1` (userId) and `O2` (grant/deny) feed an **eKey User Mapping** block, which resolves the user ID to a human-readable name and a numeric index.
+5. The text output is sent to the *Standard Logger*; the numeric output is gated by a `≥`-comparator that pulses the *I: Haus betreten* impulse input — combined with the eKey trigger, so it only fires briefly on a granted scan.
+
+### Miniserver-side setup
+
+- **Virtual Text Input** named `api_ekey`, command recognition matching the middleware payload (e.g. `\v` for JSON, or the field separator for text mode).
+- **HTTP route**: point `FORWARD_URL` at `http://<miniserver>/dev/sps/io/api_ekey/<value>` or the Webservice equivalent; set `FORWARD_USER` / `FORWARD_PASS` for the Miniserver user.
+- If the Miniserver uses a self-signed certificate, set `FORWARD_VERIFY_TLS=false`.
 
 ## Run locally
 
