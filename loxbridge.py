@@ -70,7 +70,7 @@ class Config:
     forward_timeout_s: float = float(os.environ.get("FORWARD_TIMEOUT_S", "5"))
 
     # Loxone Miniserver target (myStrom / generic proxy routes)
-    loxone_base: str = os.environ.get("LOXONE_BASE", "")            # e.g. https://192.168.24.12
+    loxone_base: str = os.environ.get("LOXONE_BASE", "")            # e.g. https://192.168.1.10
     loxone_user: str = os.environ.get("LOXONE_USER", "")
     loxone_pass: str = os.environ.get("LOXONE_PASS", "")
     loxone_verify_tls: bool = os.environ.get("LOXONE_VERIFY_TLS", "false").lower() in ("true", "1", "yes")
@@ -99,7 +99,7 @@ cfg = Config()
 # defaults; these are parsed once at import).
 #   MYSTROM_EVENT_MAP : {"<plug>/<action>": "<vi>/<value>"}  e.g. {"plug1/single": "MyStrom1Btn/pulse"}
 #       device -> Loxone:  GET <LOXONE_BASE>/dev/sps/io/<vi>/<value>
-#   MYSTROM_PLUGS     : {"<plug>": "<ip>"}                    e.g. {"plug1": "192.168.24.38"}
+#   MYSTROM_PLUGS     : {"<plug>": "<ip>"}                    e.g. {"plug1": "192.168.1.21"}
 #       Loxone -> device (optional): on/off/toggle the relay
 MYSTROM_EVENT_MAP: dict = json.loads(os.environ.get("MYSTROM_EVENT_MAP", "{}"))
 MYSTROM_PLUGS: dict = json.loads(os.environ.get("MYSTROM_PLUGS", "{}"))

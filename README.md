@@ -46,8 +46,8 @@ Defaults: `WEBHOOK_PATH=/hook_ekey/`, `ACTION_PATH=/action/`.
 
 **2. Point the plug at LoxBridge** (plain HTTP, no credentials):
 ```bash
-curl -d "single=get://192.168.24.X:8081/mystrom/plug1/single" \
-     http://192.168.24.38/api/v1/device/<MAC>
+curl -d "single=get://192.168.1.5:8081/mystrom/plug1/single" \
+     http://192.168.1.21/api/v1/device/<MAC>
 ```
 > If the main listener has `TLS_ENABLED=true` (e.g. for ekey), set
 > `PLAIN_HTTP_PORT` (e.g. `8085`) and point the plugs at **that** port instead —
@@ -55,7 +55,7 @@ curl -d "single=get://192.168.24.X:8081/mystrom/plug1/single" \
 > routes; ekey endpoints stay TLS-only.
 
 **3. LoxBridge calls Loxone** with auth + TLS:
-`GET https://192.168.24.12/dev/sps/io/MyStrom1Btn/pulse`
+`GET https://192.168.1.10/dev/sps/io/MyStrom1Btn/pulse`
 
 In Loxone Config, create the matching **Virtual Input** (`MyStrom1Btn`).
 Lock inbound down by adding the plug IPs to `ALLOWED_IPS`.
@@ -66,7 +66,7 @@ Lock inbound down by adding the plug IPs to `ALLOWED_IPS`.
 > event can't be forged by other LAN hosts.
 
 Optional reverse direction — control a plug from Loxone:
-`GET http://192.168.24.X:8081/loxone/mystrom/plug1/on` (needs `MYSTROM_PLUGS`).
+`GET http://192.168.1.5:8081/loxone/mystrom/plug1/on` (needs `MYSTROM_PLUGS`).
 
 ## ekey integration
 
@@ -111,7 +111,7 @@ Copy `.env.example` to `.env` and edit. All settings are env vars.
 | `FORWARD_VERIFY_TLS` | `true` | Verify ekey upstream TLS cert (`false` for self-signed) |
 | `FORWARD_FORMAT` | `json` | `json` or `text` |
 | `FORWARD_TIMEOUT_S` | `5` | ekey upstream timeout |
-| `LOXONE_BASE` | (empty) | Miniserver base URL for myStrom/proxy routes, e.g. `https://192.168.24.12` |
+| `LOXONE_BASE` | (empty) | Miniserver base URL for myStrom/proxy routes, e.g. `https://192.168.1.10` |
 | `LOXONE_USER` / `LOXONE_PASS` | (empty) | Miniserver Basic auth (lives here, not on devices) |
 | `LOXONE_VERIFY_TLS` | `false` | Verify Miniserver TLS cert (`false` = accept self-signed) |
 | `LOXONE_TIMEOUT_S` | `5` | Miniserver request timeout |
@@ -139,10 +139,88 @@ curl -X POST -H 'Content-Type: application/json' \
   http://localhost:8081/hook_ekey/
 ```
 
-## Deploy
+## Deployment
 
-To a Turris Omnia NG (OpenWrt/procd): see the companion repo
-`../loxbridge-deploy-turris`.
+LoxBridge is a single Python module with two small dependencies — it runs
+anywhere Python 3.9+ runs. Pick whichever fits your environment.
+
+### Docker
+
+```bash
+cp .env.example .env   # edit your settings
+docker build -t loxbridge .
+docker run -d --name loxbridge --env-file .env -p 8081:8081 --restart unless-stopped loxbridge
+```
+
+### Docker Compose
+
+```bash
+cp .env.example .env   # edit your settings
+docker compose up -d
+```
+
+The provided [`docker-compose.yml`](docker-compose.yml) includes a healthcheck
+and commented-out lines for the optional `PLAIN_HTTP_PORT` and a TLS cert
+volume. Note: Docker's env-file format passes values verbatim, so the JSON
+settings (`MYSTROM_*`) work as-is.
+
+### systemd (bare Linux host)
+
+```bash
+sudo mkdir -p /opt/loxbridge && cd /opt/loxbridge
+# copy loxbridge.py, pyproject.toml and your .env here, then:
+python3 -m venv .venv && .venv/bin/pip install .
+```
+
+`/etc/systemd/system/loxbridge.service`:
+
+```ini
+[Unit]
+Description=LoxBridge — device-to-Loxone broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/loxbridge/.venv/bin/python /opt/loxbridge/loxbridge.py
+WorkingDirectory=/opt/loxbridge
+Restart=on-failure
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl enable --now loxbridge
+```
+
+### OpenWrt / procd (router)
+
+Same layout as systemd (`/opt/loxbridge` + venv). `/etc/init.d/loxbridge`:
+
+```sh
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    procd_set_param command /opt/loxbridge/.venv/bin/python /opt/loxbridge/loxbridge.py
+    procd_set_param respawn 3600 5 5
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+```
+
+```sh
+chmod +x /etc/init.d/loxbridge && /etc/init.d/loxbridge enable && /etc/init.d/loxbridge start
+```
+
+> Note for systemd/procd: LoxBridge loads the `.env` **next to the script**
+> itself — do not inject the env through the shell (e.g. `cat .env | xargs`),
+> which strips quotes and corrupts the JSON values.
 
 ## License
 

@@ -1,0 +1,20 @@
+services:
+  loxbridge:
+    build: .
+    image: loxbridge
+    container_name: loxbridge
+    # All settings come from the env file (see .env.example). Docker's
+    # env-file format passes values verbatim, so the JSON values
+    # (MYSTROM_EVENT_MAP / MYSTROM_PLUGS) survive unmodified.
+    env_file: .env
+    ports:
+      - "8081:8081"        # main listener (set LISTEN_PORT to match)
+      # - "8085:8085"      # PLAIN_HTTP_PORT, if enabled alongside TLS
+    # volumes:
+    #   - ./certs:/certs   # when TLS_ENABLED=true, point SSL_CERT/SSL_KEY here
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8081/ || wget -q --no-check-certificate -O- https://127.0.0.1:8081/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
