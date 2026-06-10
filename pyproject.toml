@@ -1,7 +1,7 @@
 [project]
-name = "ekey-bionyx-middleware"
-version = "0.3.0"
-description = "Receive ekey bionyx webhooks (with optional per-finger action pairing) and forward to any HTTP endpoint"
+name = "loxbridge"
+version = "0.4.0"
+description = "Local device-to-Loxone broker: ekey bionyx webhooks + myStrom events, converted to authenticated Miniserver calls"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
@@ -11,11 +11,11 @@ dependencies = [
 ]
 
 [project.scripts]
-ekey-bionyx-middleware = "ekey_bionyx_middleware:main"
+loxbridge = "loxbridge:main"
 
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["ekey_bionyx_middleware"]
+py-modules = ["loxbridge"]

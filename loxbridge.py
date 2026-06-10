@@ -1,10 +1,23 @@
 """
-ekey bionyx Middleware
+LoxBridge
 
-Receives webhook notifications from an ekey bionyx fingerprint reader and
-forwards them to a configurable HTTP endpoint. Optionally pairs each webhook
-with a per-finger HTTP action POST so the upstream system also learns which
-function was triggered.
+A small local broker between devices and a Loxone Miniserver. It accepts
+unauthenticated, plain-HTTP calls on the LAN and converts them into the
+authenticated (and optionally TLS) calls the Miniserver expects — so device
+credentials never live on the device or on the wire.
+
+Two device families are supported today:
+
+  ekey bionyx  — receives fingerprint webhooks (with optional per-finger action
+                 pairing) and forwards a combined event upstream (FORWARD_*).
+
+  myStrom      — the WiFi Switch can only fire plain-HTTP callbacks (no HTTPS).
+                 It calls LoxBridge with no credentials; LoxBridge maps the
+                 event to a Loxone Virtual Input and calls the Miniserver over
+                 HTTPS with Basic auth (LOXONE_*). Optionally also translates
+                 Loxone -> myStrom relay control.
+
+Inbound is gated by an IP allowlist (ALLOWED_IPS), not a password.
 """
 
 import json
@@ -43,13 +56,20 @@ class Config:
     # webhook is forwarded immediately and action POSTs are ignored.
     pair_window_s: float = float(os.environ.get("ACTION_PAIR_WINDOW_S", "0"))
 
-    # Upstream forwarding
+    # Upstream forwarding (ekey path)
     forward_url: str = os.environ.get("FORWARD_URL", "")
     forward_user: str = os.environ.get("FORWARD_USER", "")
     forward_pass: str = os.environ.get("FORWARD_PASS", "")
     forward_verify_tls: bool = os.environ.get("FORWARD_VERIFY_TLS", "true").lower() in ("true", "1", "yes")
     forward_format: str = os.environ.get("FORWARD_FORMAT", "json").lower()
     forward_timeout_s: float = float(os.environ.get("FORWARD_TIMEOUT_S", "5"))
+
+    # Loxone Miniserver target (myStrom / generic proxy routes)
+    loxone_base: str = os.environ.get("LOXONE_BASE", "")            # e.g. https://192.168.24.12
+    loxone_user: str = os.environ.get("LOXONE_USER", "")
+    loxone_pass: str = os.environ.get("LOXONE_PASS", "")
+    loxone_verify_tls: bool = os.environ.get("LOXONE_VERIFY_TLS", "false").lower() in ("true", "1", "yes")
+    loxone_timeout_s: float = float(os.environ.get("LOXONE_TIMEOUT_S", "5"))
 
     # Listener TLS
     tls_enabled: bool = os.environ.get("TLS_ENABLED", "false").lower() in ("true", "1", "yes")
@@ -64,7 +84,16 @@ class Config:
 
 cfg = Config()
 
-if not cfg.forward_verify_tls:
+# myStrom maps (kept out of the frozen dataclass — dataclasses reject dict
+# defaults; these are parsed once at import).
+#   MYSTROM_EVENT_MAP : {"<plug>/<action>": "<vi>/<value>"}  e.g. {"plug1/single": "MyStrom1Btn/pulse"}
+#       device -> Loxone:  GET <LOXONE_BASE>/dev/sps/io/<vi>/<value>
+#   MYSTROM_PLUGS     : {"<plug>": "<ip>"}                    e.g. {"plug1": "192.168.24.38"}
+#       Loxone -> device (optional): on/off/toggle the relay
+MYSTROM_EVENT_MAP: dict = json.loads(os.environ.get("MYSTROM_EVENT_MAP", "{}"))
+MYSTROM_PLUGS: dict = json.loads(os.environ.get("MYSTROM_PLUGS", "{}"))
+
+if not cfg.forward_verify_tls or not cfg.loxone_verify_tls:
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
@@ -75,7 +104,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     stream=sys.stdout,
 )
-log = logging.getLogger("ekey-bionyx-middleware")
+log = logging.getLogger("loxbridge")
 
 
 # --- ekey Event Parsing ---
@@ -95,7 +124,7 @@ def parse_event(data: dict) -> dict:
     }
 
 
-# --- Forwarding ---
+# --- Forwarding (ekey upstream) ---
 
 _session = requests.Session()
 if cfg.forward_user or cfg.forward_pass:
@@ -142,6 +171,46 @@ def forward(event: dict) -> bool:
         return 200 <= resp.status_code < 300
     except requests.exceptions.RequestException as e:
         log.error(f"forward error: {e}")
+        return False
+
+
+# --- Loxone / myStrom proxy calls ---
+
+_lox_session = requests.Session()
+if cfg.loxone_user or cfg.loxone_pass:
+    _lox_session.auth = (cfg.loxone_user, cfg.loxone_pass)
+_lox_session.verify = cfg.loxone_verify_tls
+
+_plug_session = requests.Session()
+
+
+def call_loxone_io(command: str) -> bool:
+    """GET <LOXONE_BASE>/dev/sps/io/<command> with Basic auth (and TLS).
+
+    `command` is the Virtual-Input part, e.g. "MyStrom1Btn/pulse". Credentials
+    and the TLS choice come from LOXONE_* — never from the calling device.
+    """
+    if not cfg.loxone_base:
+        log.warning("LOXONE_BASE not set; cannot reach Miniserver")
+        return False
+    url = f"{cfg.loxone_base.rstrip('/')}/dev/sps/io/{command.lstrip('/')}"
+    try:
+        resp = _lox_session.get(url, timeout=cfg.loxone_timeout_s)
+        log.info(f"loxone: {resp.status_code} {url}")
+        return 200 <= resp.status_code < 300
+    except requests.exceptions.RequestException as e:
+        log.error(f"loxone error: {e}")
+        return False
+
+
+def call_mystrom(url: str) -> bool:
+    """GET a myStrom REST URL (plain HTTP; the device has no auth)."""
+    try:
+        resp = _plug_session.get(url, timeout=cfg.forward_timeout_s)
+        log.info(f"mystrom: {resp.status_code} {url}")
+        return 200 <= resp.status_code < 300
+    except requests.exceptions.RequestException as e:
+        log.error(f"mystrom error: {e}")
         return False
 
 
@@ -233,6 +302,9 @@ _ACTION_PATH_RE = re.compile(
 _WEBHOOK_PATH_RE = re.compile(
     rf"^{re.escape(cfg.webhook_path.rstrip('/'))}(?:/.*)?$"
 )
+# Proxy routes (served on GET and POST — myStrom fires GET via get://)
+_MYSTROM_RE = re.compile(r"^/mystrom/(?P<plug>[A-Za-z0-9_\-]+)/(?P<action>[A-Za-z0-9_\-]+)/?$")
+_LOX_MYSTROM_RE = re.compile(r"^/loxone/mystrom/(?P<plug>[A-Za-z0-9_\-]+)/(?P<cmd>on|off|toggle)/?$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -241,12 +313,16 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         path = urlparse(self.path).path
+
         m = _ACTION_PATH_RE.match(path)
         if m:
             name = m.group("name")
             log.info(f"action: {name}")
             receive_action(name)
             self._respond(200, b"OK")
+            return
+
+        if self._try_proxy_routes(path):
             return
 
         if not _WEBHOOK_PATH_RE.match(path):
@@ -268,7 +344,49 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._is_allowed():
             return
-        self._respond(200, b"ekey-bionyx-middleware running")
+        if self._try_proxy_routes(urlparse(self.path).path):
+            return
+        self._respond(200, b"loxbridge running")
+
+    # --- proxy routing (shared by GET + POST) ---
+
+    def _try_proxy_routes(self, path: str) -> bool:
+        m = _MYSTROM_RE.match(path)
+        if m:
+            self._handle_mystrom_event(m.group("plug"), m.group("action"))
+            return True
+        m = _LOX_MYSTROM_RE.match(path)
+        if m:
+            self._handle_loxone_to_mystrom(m.group("plug"), m.group("cmd"))
+            return True
+        return False
+
+    def _handle_mystrom_event(self, plug: str, action: str) -> None:
+        """Device -> Loxone: map a (plug, action) to a Loxone Virtual Input."""
+        key = f"{plug}/{action}"
+        target = MYSTROM_EVENT_MAP.get(key)
+        if not target:
+            log.warning(f"mystrom event '{key}' not in MYSTROM_EVENT_MAP; ignoring")
+            self._respond(404, b"Unmapped event")
+            return
+        ok = call_loxone_io(target)
+        log.info(f"mystrom event {key} -> loxone {target} ({'ok' if ok else 'fail'})")
+        self._respond(200 if ok else 502, b"OK" if ok else b"Upstream error")
+
+    def _handle_loxone_to_mystrom(self, plug: str, cmd: str) -> None:
+        """Loxone -> device (optional): on/off/toggle a plug relay by name."""
+        ip = MYSTROM_PLUGS.get(plug)
+        if not ip:
+            log.warning(f"loxone->mystrom: unknown plug '{plug}'")
+            self._respond(404, b"Unknown plug")
+            return
+        if cmd == "toggle":
+            ok = call_mystrom(f"http://{ip}/toggle")
+        else:
+            ok = call_mystrom(f"http://{ip}/relay?state={1 if cmd == 'on' else 0}")
+        self._respond(200 if ok else 502, b"OK" if ok else b"Upstream error")
+
+    # --- helpers ---
 
     def _is_allowed(self) -> bool:
         if not cfg.allowed_ips:
@@ -311,7 +429,7 @@ def ensure_cert():
     subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048",
         "-keyout", cfg.ssl_key, "-out", cfg.ssl_cert,
-        "-days", "3650", "-nodes", "-subj", "/CN=ekey-bionyx-middleware",
+        "-days", "3650", "-nodes", "-subj", "/CN=loxbridge",
     ], check=True, capture_output=True)
     os.chmod(cfg.ssl_key, 0o600)
 
@@ -328,13 +446,17 @@ def main():
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
 
     proto = "https" if cfg.tls_enabled else "http"
-    log.info(f"Listening on {proto}://{cfg.listen_host}:{cfg.listen_port}")
-    log.info(f"Webhook path: {cfg.webhook_path.rstrip('/')}")
+    log.info(f"LoxBridge listening on {proto}://{cfg.listen_host}:{cfg.listen_port}")
+    log.info(f"ekey webhook path: {cfg.webhook_path.rstrip('/')}")
     if cfg.pair_window_s > 0:
-        log.info(f"Action path: {cfg.action_path.rstrip('/')}/<name> (pairing window: {cfg.pair_window_s}s)")
+        log.info(f"ekey action path: {cfg.action_path.rstrip('/')}/<name> (pairing window: {cfg.pair_window_s}s)")
     else:
-        log.info("Action pairing: disabled")
-    log.info(f"Forwarding to {cfg.forward_url or '(unset!)'}")
+        log.info("ekey action pairing: disabled")
+    log.info(f"ekey forwarding to {cfg.forward_url or '(unset)'}")
+    if MYSTROM_EVENT_MAP:
+        log.info(f"myStrom events -> Loxone ({cfg.loxone_base or 'LOXONE_BASE unset!'}): {list(MYSTROM_EVENT_MAP)}")
+    if MYSTROM_PLUGS:
+        log.info(f"myStrom relay control for plugs: {list(MYSTROM_PLUGS)}")
     if cfg.allowed_ips:
         log.info(f"Allowed IPs: {', '.join(cfg.allowed_ips)}")
 
