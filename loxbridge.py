@@ -38,6 +38,11 @@ import requests
 import urllib3
 from dotenv import load_dotenv
 
+# Load the .env that sits next to this script (works under procd, whose CWD
+# is /), falling back to CWD for local development. Values containing JSON
+# (MYSTROM_*) survive this — unlike shell-based env injection, which strips
+# the quotes.
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 load_dotenv()
 
 
