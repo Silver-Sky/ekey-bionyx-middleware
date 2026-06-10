@@ -49,6 +49,10 @@ Defaults: `WEBHOOK_PATH=/hook_ekey/`, `ACTION_PATH=/action/`.
 curl -d "single=get://192.168.24.X:8081/mystrom/plug1/single" \
      http://192.168.24.38/api/v1/device/<MAC>
 ```
+> If the main listener has `TLS_ENABLED=true` (e.g. for ekey), set
+> `PLAIN_HTTP_PORT` (e.g. `8085`) and point the plugs at **that** port instead —
+> myStrom devices cannot speak HTTPS. The plain port serves only the proxy
+> routes; ekey endpoints stay TLS-only.
 
 **3. LoxBridge calls Loxone** with auth + TLS:
 `GET https://192.168.24.12/dev/sps/io/MyStrom1Btn/pulse`
@@ -101,6 +105,7 @@ Copy `.env.example` to `.env` and edit. All settings are env vars.
 | `ALLOWED_IPS` | (empty) | Comma-separated client IP allowlist (ekey devices + myStrom plugs). Empty = allow all. |
 | `TLS_ENABLED` | `false` | Serve over HTTPS (self-signed auto-generated at `SSL_CERT`/`SSL_KEY`). |
 | `SSL_CERT` / `SSL_KEY` | — | Listener TLS paths (required when `TLS_ENABLED=true`) |
+| `PLAIN_HTTP_PORT` | `0` | Second plain-HTTP listener serving **only** the proxy routes (myStrom can't speak HTTPS). `0` = off. |
 | `FORWARD_URL` | — | ekey upstream endpoint URL |
 | `FORWARD_USER` / `FORWARD_PASS` | (empty) | ekey upstream Basic auth |
 | `FORWARD_VERIFY_TLS` | `true` | Verify ekey upstream TLS cert (`false` for self-signed) |

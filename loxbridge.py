@@ -76,6 +76,12 @@ class Config:
     ssl_cert: str = os.environ.get("SSL_CERT", "")
     ssl_key: str = os.environ.get("SSL_KEY", "")
 
+    # Optional second listener: plain HTTP, proxy routes only. Needed because
+    # myStrom devices cannot speak HTTPS — when the main listener has TLS
+    # enabled (for ekey), the plugs deliver their events here instead.
+    # 0 disables it.
+    plain_http_port: int = int(os.environ.get("PLAIN_HTTP_PORT", "0"))
+
     log_level: str = os.environ.get("LOG_LEVEL", "INFO")
     allowed_ips: tuple = tuple(
         ip.strip() for ip in os.environ.get("ALLOWED_IPS", "").split(",") if ip.strip()
@@ -308,11 +314,20 @@ _LOX_MYSTROM_RE = re.compile(r"^/loxone/mystrom/(?P<plug>[A-Za-z0-9_\-]+)/(?P<cm
 
 
 class Handler(BaseHTTPRequestHandler):
+    # When True (see ProxyOnlyHandler), only the /mystrom and /loxone proxy
+    # routes are served — the ekey webhook/action endpoints stay TLS-only.
+    proxy_only = False
+
     def do_POST(self):
         if not self._is_allowed():
             return
 
         path = urlparse(self.path).path
+
+        if self.proxy_only:
+            if not self._try_proxy_routes(path):
+                self._respond(404, b"Not Found")
+            return
 
         m = _ACTION_PATH_RE.match(path)
         if m:
@@ -417,6 +432,10 @@ class Handler(BaseHTTPRequestHandler):
         log.debug(f"{self.address_string()} - {format % args}")
 
 
+class ProxyOnlyHandler(Handler):
+    proxy_only = True
+
+
 # --- TLS ---
 
 def ensure_cert():
@@ -444,6 +463,13 @@ def main():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cfg.ssl_cert, cfg.ssl_key)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
+
+    # Optional plain-HTTP listener for devices that can't speak TLS (myStrom).
+    # Serves only the proxy routes; ekey endpoints remain on the main listener.
+    if cfg.plain_http_port > 0:
+        plain = ThreadingHTTPServer((cfg.listen_host, cfg.plain_http_port), ProxyOnlyHandler)
+        threading.Thread(target=plain.serve_forever, daemon=True).start()
+        log.info(f"Plain-HTTP proxy listener on http://{cfg.listen_host}:{cfg.plain_http_port} (myStrom routes only)")
 
     proto = "https" if cfg.tls_enabled else "http"
     log.info(f"LoxBridge listening on {proto}://{cfg.listen_host}:{cfg.listen_port}")
