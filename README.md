@@ -73,6 +73,42 @@ Optional reverse direction — control a plug from Loxone:
 ekey fires its webhook on every scan; optionally also a per-finger action.
 LoxBridge can pair them within a window and forward one combined event.
 
+### What LoxBridge reads from the webhook
+
+Only four fields are used; everything else in the payload is ignored.
+
+| JSON field | Becomes | If missing |
+|---|---|---|
+| `result` | `grant` when **`10`**, otherwise `deny` | `deny` |
+| `params.userId` | user id | `"unknown"` |
+| `params.fingerIndex` | finger index | `0` |
+| `acqDevId` | device id | `"unknown"` |
+
+```json
+{ "type": 10, "result": 10, "time": "2026-05-12T09:28:39Z",
+  "ctlDevId": "3300161349250180", "acqDevId": "3300400955634018",
+  "params": { "userId": "UserID", "fingerIndex": 1 } }
+```
+
+Three things that silently produce empty output:
+
+- `userId` / `fingerIndex` must be **nested under `params`** — top-level copies
+  are not read, and you get `unknown` / `0`.
+- It is **`acqDevId`** (the scanner), not `ctlDevId` (the controller). The
+  controller id is never used.
+- `result` is the **integer `10`**, not the string `"grant"`. Anything else is
+  a deny.
+
+`type`, `detail`, `time` and `ctlDevId` are discarded. Note in particular that
+**the scan timestamp is not reused** — `_build_payload` stamps
+`datetime.now()` at forward time, so the timestamp reaching Loxone is the
+bridge's clock, roughly one pairing window after the scan.
+
+On a deny (unrecognised finger) ekey sends `params` with **null** values, so the
+forwarded event reads `unknown;deny;0;…`.
+
+### What LoxBridge forwards
+
 `FORWARD_FORMAT=json` (default):
 ```json
 { "userId": "UserID", "result": "grant", "fingerIndex": 1,
@@ -84,6 +120,11 @@ LoxBridge can pair them within a window and forward one combined event.
 userID;grant;1;3300400955634018;garage;2026-05-12T11:28:39
 ```
 Finger index: 1 Thumb, 2 Index, 3 Middle, 4 Ring, 5 Little (right hand; left = negative).
+A left-hand scan therefore arrives as e.g. `-2`, which is correct, not a parse error.
+
+⚠️ **`deviceId` is not stable across a site.** It is the *acquisition unit* that
+performed the scan, so an installation with more than one scanner emits
+different ids for the same person. Do not key downstream logic on a single one.
 
 A ready-to-paste PicoC parser for the Loxone *Programmer* block lives under
 [`loxone/picoc/`](loxone/picoc/) (`parse_ekey_json.c` / `parse_ekey_text.c`);
@@ -221,6 +262,46 @@ chmod +x /etc/init.d/loxbridge && /etc/init.d/loxbridge enable && /etc/init.d/lo
 > Note for systemd/procd: LoxBridge loads the `.env` **next to the script**
 > itself — do not inject the env through the shell (e.g. `cat .env | xargs`),
 > which strips quotes and corrupts the JSON values.
+
+## Troubleshooting
+
+**Every call returns 403 and nothing is logged as a webhook.**
+`ALLOWED_IPS` is enforced at the top of `do_POST`, *before* the path or body is
+looked at, so a device that moved to a new DHCP address is rejected without
+ever being parsed. This reads as "the webhook stopped firing" when it is in
+fact arriving. Check for `Blocked: <ip>` in the log and either allowlist that
+address or give the device a static lease. Empty `ALLOWED_IPS` = allow all.
+
+**Under OpenWrt/procd the logs look empty.**
+procd sends stdout/stderr to syslog tagged with the **binary** name, so the
+entries appear under `python`, not `loxbridge`:
+
+```sh
+logread | grep 'python\['        # not: logread | grep loxbridge
+```
+
+`/etc/init.d/loxbridge status` reports `running` either way, so an empty grep
+means the wrong tag rather than a dead service.
+
+**The ekey endpoints 404 or refuse the connection.**
+With `TLS_ENABLED=true` the main listener is **HTTPS-only** — plain HTTP on
+that port fails at the transport layer and does not fall back. Both ekey
+endpoints are **POST**; `do_GET` serves only the myStrom proxy routes. If
+`PLAIN_HTTP_PORT` is set, that port is **proxy-only by design** and never
+serves the ekey webhook or action.
+
+**End-to-end test** from an allowlisted source (`127.0.0.1` if you run it on the
+host itself):
+
+```bash
+curl -sk -X POST -H 'Content-Type: application/json' \
+  -d '{"result":10,"acqDevId":"3300400955634018",
+       "params":{"userId":"UserID","fingerIndex":1}}' \
+  https://127.0.0.1:8443/hook_ekey/
+```
+
+Expect `webhook: UserID | grant | finger:1`, then — one `ACTION_PAIR_WINDOW_S`
+later, if no action pairs with it — `forward: 200`.
 
 ## License
 
