@@ -185,6 +185,11 @@ curl -X POST -H 'Content-Type: application/json' \
 LoxBridge is a single Python module with two small dependencies — it runs
 anywhere Python 3.9+ runs. Pick whichever fits your environment.
 
+The author's own setup deploys from CI: `.forgejo/workflows/deploy.yml` (Forgejo Actions on a
+self-hosted runner) pipes the app files over SSH to a key that may only run a forced deploy
+script on the target, which installs, restarts and rolls back if the listener doesn't come up.
+Adapt it or ignore it; nothing else depends on it.
+
 ### Docker
 
 ```bash

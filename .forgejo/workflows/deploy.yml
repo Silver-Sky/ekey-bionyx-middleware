@@ -1,0 +1,33 @@
+name: Deploy
+
+# Runs on a self-hosted Forgejo instance, not on GitHub (GitHub ignores .forgejo/). The runner is
+# a host-mode runner labelled `podman-host` on the deployment's LAN. It pipes the app files over
+# SSH to the host alias `loxbridge-router`, whose key may only run a forced deploy script there
+# (unpack, syntax-check, install, restart, roll back if the listener doesn't come up). The
+# router's .env, certs and service file are not touched. Host-specific setup lives in the
+# private deploy layer, not in this repo.
+on:
+  push:
+    branches: [main]
+    paths: [loxbridge.py, pyproject.toml, README.md, LICENSE, .forgejo/workflows/deploy.yml]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: podman-host
+    steps:
+      # No actions/checkout: the host runner has no Node.
+      - name: Check out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q .
+          git -c "http.extraHeader=Authorization: token $TOKEN" \
+            fetch -q --depth 1 "${{ github.server_url }}/${{ github.repository }}.git" "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Syntax check
+        run: python3 -m py_compile loxbridge.py
+
+      - name: Deploy to the router
+        run: tar -cf - loxbridge.py pyproject.toml README.md LICENSE | ssh loxbridge-router
